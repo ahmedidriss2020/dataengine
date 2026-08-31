@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { handleRouteError } from '@/lib/api';
 import { adminFor, requireApiUser, requireWorkspaceAccess } from '@/lib/authz';
+import { isInsideTenantPrefix } from '@/lib/storage';
 import { createServerSupabase } from '@/lib/supabase/server';
 
 /**
@@ -148,6 +149,28 @@ export async function GET(request: Request) {
           : null;
 
     if (!bucket || !path || !DOWNLOADABLE_BUCKETS.has(bucket)) {
+      return NextResponse.json(
+        { error: 'This job recorded no downloadable output' },
+        { status: 404 },
+      );
+    }
+
+    // The key has to belong to the tenant whose job this is.
+    //
+    // Everything above proves the *caller* may read this job row. None of it
+    // proves anything about the string inside it: `result` is written by
+    // whatever completed the job, and the signing below runs on the admin
+    // client, which bypasses RLS and will sign any key in the bucket. Without
+    // this comparison, a result naming another firm's object would be handed
+    // over with a full authorization check in front of it and no effect from it.
+    if (!isInsideTenantPrefix(path, context.orgId, context.workspaceId)) {
+      // Logged in full, answered with the same 404 as a job that produced
+      // nothing. A caller who can provoke this learns whether the key they
+      // guessed exists, if the two answers differ.
+      console.error(
+        `[exports] job ${job.id} recorded ${bucket}/${path}, which is outside ` +
+          `${context.orgId}/${context.workspaceId}/`,
+      );
       return NextResponse.json(
         { error: 'This job recorded no downloadable output' },
         { status: 404 },

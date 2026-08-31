@@ -92,6 +92,13 @@ jobs:
       - name: Health banner logic
         run: npm run test:health
 
+      # The two routes that hand a storage key to the service-role client take
+      # that key from a job result rather than from the caller's session. This is
+      # the check that says the key belongs to the tenant whose job it is, and it
+      # needs no database, so there is no reason for it not to run on every push.
+      - name: Storage key tenancy
+        run: npm run test:tenant-path
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

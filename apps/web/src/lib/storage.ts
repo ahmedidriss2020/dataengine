@@ -154,6 +154,40 @@ export function buildExportObjectPath(params: {
   ].join('/');
 }
 
+/**
+ * Does this object key belong to this tenant?
+ *
+ * Every bucket in the system is keyed `{org_id}/{workspace_id}/...`, and the
+ * storage policy reads the tenant out of those first two segments. So does this.
+ *
+ * It exists because two paths hand a key to the service-role client, which
+ * bypasses RLS and will happily sign or record any key in the bucket: the export
+ * download route signs `result.export_path`, and the agent callback route
+ * records `result.parquet_path` as a dataset version. Both strings arrive from
+ * whatever completed the job rather than from the job's own identity, so an
+ * authorization check on the *caller* says nothing about them. This is the
+ * comparison that makes the layout load-bearing again.
+ *
+ * A prefix test rather than a rebuilt key, deliberately. Export keys carry a
+ * `YYYY-MM` segment read from the clock when they were built, so rebuilding one
+ * for a job that ran across the end of a month produces a name that never
+ * existed -- and a check that fires on a date rollover is a check somebody
+ * deletes. The tenancy segments do not move.
+ *
+ * `..` is refused outright. Supabase treats a key as an opaque string rather
+ * than a filesystem path, so this is belt and braces -- but a segment that can
+ * mean "somewhere else" has no business in a key that was just proven to start
+ * in the right place.
+ */
+export function isInsideTenantPrefix(
+  path: string,
+  orgId: string,
+  workspaceId: string,
+): boolean {
+  if (!path.startsWith(`${orgId}/${workspaceId}/`)) return false;
+  return !path.split('/').includes('..');
+}
+
 export function formatBytes(bytes: number | null): string {
   if (bytes === null) return '—';
   if (bytes < 1024) return `${bytes} B`;

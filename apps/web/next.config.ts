@@ -42,6 +42,54 @@ const nextConfig: NextConfig = {
    * Development only -- the option has no effect on a production build.
    */
   allowedDevOrigins: ["127.0.0.1", "localhost"],
+
+  /**
+   * Response headers, added when the app went from "reachable over an SSH
+   * tunnel" to "served on the public internet".
+   *
+   * Set here rather than on the Traefik router so they travel with the
+   * application. A header that lives in the proxy's configuration is a header
+   * that is missing the first time somebody runs this behind a different proxy,
+   * and the failure is silent -- nothing errors, the protection is just gone.
+   *
+   * Deliberately not a Content-Security-Policy. Next's App Router inlines
+   * hydration scripts, so a useful CSP needs per-request nonces threaded through
+   * the document -- a real change with a real chance of breaking rendering, and
+   * not one to make in the same commit as a deployment. The four below are
+   * static, cannot break a working page, and cover what public exposure
+   * actually adds.
+   */
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          // Safe to commit to for this app: it cannot work over plain http
+          // anyway, because Supabase's auth cookies are Secure and a browser
+          // will not send them.
+          //
+          // `includeSubDomains` covers everything under the name that sent it,
+          // which on `srv1927440.hstgr.cloud` is nothing else. Drop it if this
+          // ever moves to the apex of a domain whose other subdomains are still
+          // served over http -- a browser that has seen this header will refuse
+          // to reach them, and it remembers for the full max-age.
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=63072000; includeSubDomains",
+          },
+          // An accounting dashboard has no reason to be framed, and clickjacking
+          // a review queue means approving somebody else's changes.
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          // Workspace and dataset ids travel in the path. Sending a full URL to
+          // whatever a user clicks through to would leak them into somebody
+          // else's logs.
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

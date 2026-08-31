@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { HERMES_WORKER_ID, JOB_LEASE_SECONDS, verifyCallbackSignature } from '@/lib/hermes';
+import { isInsideTenantPrefix } from '@/lib/storage';
 import { createAdminSupabase } from '@/lib/supabase/server';
 
 /**
@@ -148,6 +149,30 @@ export async function POST(request: Request) {
   // no lineage behind it -- and `finish_agent_job` is the write the dashboard
   // reacts to, so it has to be last.
   const parquetPath = typeof result.parquet_path === 'string' ? result.parquet_path : null;
+
+  // The header of this file says the agent's reach "is not something it sends".
+  // A path is the one thing it does send, so paths are checked rather than
+  // trusted: `record_dataset_version` stores `parquet_path` verbatim, and the
+  // download route later signs `export_path` or `report_path` on the admin
+  // client, which bypasses RLS. A result naming another firm's object is the one
+  // way a valid signature here could widen into a tenancy it was never given.
+  //
+  // The tenancy comes off the job row, never off the payload -- the same rule as
+  // everything else on this route. Refused rather than dropped: a worker that
+  // wrote its output somewhere unexpected has a bug worth failing loudly on, and
+  // silently keeping the rest of the result would record a success whose file
+  // nobody can reach.
+  for (const field of ['parquet_path', 'export_path', 'report_path'] as const) {
+    const value = result[field];
+    if (typeof value !== 'string') continue;
+    if (!isInsideTenantPrefix(value, job.org_id, job.workspace_id)) {
+      console.warn(
+        `[hermes] job ${job.id} reported ${field} ${value}, which is outside ` +
+          `${job.org_id}/${job.workspace_id}/`,
+      );
+      return NextResponse.json({ error: 'result names a path outside this job' }, { status: 400 });
+    }
+  }
 
   if (parquetPath && job.dataset_id) {
     const { data: version, error: versionError } = await admin.rpc('record_dataset_version', {

@@ -49,6 +49,37 @@ services:
       # not the transport.
       HERMES_WEBHOOK_URL: ${HERMES_WEBHOOK_URL:?set in .env}
       HERMES_WEBHOOK_SECRET: ${HERMES_WEBHOOK_SECRET:?set in .env}
+
+      # Per-route HMAC secrets, and the reason this file must carry them.
+      #
+      # Hermes keys the secret to the *route*, not to the gateway, so one shared
+      # secret can only ever be correct for one of them. On this installation
+      # HERMES_WEBHOOK_SECRET is the `dataengine-job` route's -- so with these
+      # unset, job dispatch works and every question an accountant types comes
+      # back `401 {"error":"Invalid signature"}`. That reads as intermittent and
+      # is not: it is route-dependent, and it was debugged once already.
+      #
+      # These were added to docker-compose.demo.yml and not to this file, which
+      # made "switch to docker-compose.yml, nothing else changes" untrue for the
+      # one route a customer actually touches. Unset still falls back to the
+      # shared secret, so a gateway configured with a single global secret and no
+      # per-route override is unaffected.
+      HERMES_ASK_SECRET: ${HERMES_ASK_SECRET:-}
+      HERMES_JOB_SECRET: ${HERMES_JOB_SECRET:-}
+
+      # Selects /p/<profile>/webhooks/<route>. Empty means the unprefixed path,
+      # which the gateway serves from the `default` profile. Set this only once
+      # the route's own JSON names the same profile -- the adapter fails closed
+      # with a 404 when the two disagree.
+      HERMES_GATEWAY_PROFILE: ${HERMES_GATEWAY_PROFILE:-}
+
+      # The customer-facing half of the Kanban bridge. Unset, /api/agent/jobs
+      # answers 404 for `kanban_report` and every other kind is untouched. The
+      # agent host has its own switch; both are required, on purpose -- and on a
+      # publicly reachable dashboard that second switch is the one that matters,
+      # so leave this unset until the bridge is something you mean to expose.
+      KANBAN_BRIDGE_ENABLED: ${KANBAN_BRIDGE_ENABLED:-}
+
       HERMES_WEBHOOK_SIGNING: ${HERMES_WEBHOOK_SIGNING:-github}
       HERMES_JOB_ROUTE: ${HERMES_JOB_ROUTE:-dataengine-job}
       HERMES_WORKER_ID: ${HERMES_WORKER_ID:-hermes-agent}
@@ -81,6 +112,23 @@ services:
       # container exposes more than one port, and harmless when it does not --
       # without it Traefik guesses, and guesses wrong the day a port is added.
       - "traefik.http.services.dataengine.loadbalancer.server.port=3100"
+
+      # Plain http, and the redirect to the router above.
+      #
+      # Without this there is no router on the http entrypoint at all, so
+      # `http://<domain>/` reaches Traefik, matches nothing and comes back 404 --
+      # from a server that is working perfectly. Nobody types the scheme, so that
+      # 404 is what most first visitors would see.
+      #
+      # It also has to exist for the certificate. The HTTP-01 challenge is served
+      # on port 80, and Traefik answers it before user routers are consulted, so
+      # the redirect does not swallow it -- but an entrypoint with no router at
+      # all is a common way to end up with a name that never gets issued.
+      - "traefik.http.routers.dataengine-http.rule=Host(`${WEB_DOMAIN}`)"
+      - "traefik.http.routers.dataengine-http.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-web}"
+      - "traefik.http.routers.dataengine-http.middlewares=dataengine-to-https"
+      - "traefik.http.middlewares.dataengine-to-https.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.dataengine-to-https.redirectscheme.permanent=true"
 
     deploy:
       resources:

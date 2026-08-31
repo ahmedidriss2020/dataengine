@@ -1,12 +1,16 @@
-# Replace with the domain or subdomain pointed at this VPS. An A record for it
-# must already resolve to the server's IP before the first start, because Caddy
-# proves control of the name over port 80 to get the certificate -- a domain
-# that does not resolve yet fails the challenge and retries with backoff.
+# The Caddy fallback, and normally dead weight -- this VPS runs Traefik, which
+# owns 80 and 443. Reached only by `docker compose --profile caddy up -d`, and
+# only if Traefik turns out not to be serving the internet on this box. Routing
+# for the real front door lives in the labels in docker-compose.yml.
 #
-# For a first run without a domain, replace the whole block with `:80 {` and the
-# same reverse_proxy line. Sign-in will not work over plain http (Supabase's
-# auth cookies are Secure), but the app will serve and the agent path can be
-# tested end to end.
-app.example.com {
+# The name below is the VPS's own Hostinger hostname, which already resolves to
+# it on both address families. That matters here: Caddy proves control of the
+# name over port 80 to get its certificate, and a name that does not resolve yet
+# fails the challenge and retries with backoff.
+#
+# Serving a domain you own instead is a one-line change, once its A record
+# points at this box. Change WEB_DOMAIN in .env to match, or the two front doors
+# disagree about what this host is called.
+srv1927440.hstgr.cloud {
 	reverse_proxy web:3100
 }

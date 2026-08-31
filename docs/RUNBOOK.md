@@ -160,7 +160,8 @@ Model `claude-opus-4-8` on `anthropic`; toolsets `skills`, `memory`,
 Check these after any reboot or Docker change:
 
 ```bash
-# Nothing public except SSH
+# Public listeners: SSH, and 80/443 for Traefik once the dashboard is published.
+# Nothing else, on either address family.
 ss -ltnp | awk '/0.0.0.0:|\[::\]:/'
 
 # Dashboard blocked on both address families
@@ -185,6 +186,12 @@ curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 http://191.215.42.242:3277
 curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 http://191.215.42.242:8642/    # expect 000
 curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 http://191.215.42.242:3100/    # expect 000
 ```
+
+Those three stay `000` whether or not the dashboard is published — the app is
+reached through Traefik on 443 and by its name, never on 3100 and never on the
+bare IP. 8642 is the one that matters most: it grants terminal access to the
+agent host, so an answer there is a remote shell rather than a leaked model
+quota.
 
 A container reporting `healthy` proves nothing about whether a port is exposed.
 
@@ -512,6 +519,160 @@ The dispatcher re-claims it on the next tick and the new run starts clean.
 
 ---
 
+## Publishing the dashboard
+
+Taking the app from "reachable through an SSH tunnel" to "served on the public
+internet at `https://srv1927440.hstgr.cloud`".
+
+The whole change is which compose file the `dataengine` stack runs.
+`docker-compose.demo.yml` binds `127.0.0.1:3100` and publishes nothing;
+`docker-compose.yml` publishes no port at all and is routed by the Traefik
+container Hostinger already runs on this box. Everything else — the image, the
+env, the worker, Supabase — is identical.
+
+### What is going public, and what must not
+
+Exactly one thing becomes reachable: TCP 443 on the Traefik container, which
+routes `Host(srv1927440.hstgr.cloud)` to the web app on its internal port 3100.
+
+Three things on this box must stay unreachable, and none of them is protected by
+the app's own authentication:
+
+| Port | What it is | Why it must not be public |
+|---|---|---|
+| 8642 | the Hermes API server | Grants terminal access to its host. An exposed port here is a remote shell, not a leaked model quota. |
+| 4860 / 32777 | the Hermes dashboard | Board, transcripts, secrets. |
+| 3100 | the app, unproxied | No TLS, so Supabase's `Secure` auth cookies never arrive and sign-in silently fails. |
+
+**Check this first, before anything else.** The Hostinger panel shows the
+`hermes-agent-bwlq` application with an **Open** link, which means something of
+the agent's is already routed to the internet. Find out what:
+
+```bash
+# Every router Traefik currently serves, and where each one points.
+docker exec traefik-traefik-1 traefik version >/dev/null 2>&1 && \
+  curl -s http://localhost:8080/api/http/routers | python3 -m json.tool | grep -E '"rule"|"service"'
+
+# Failing that, read it off the labels of every running container.
+docker ps --format '{{.Names}}' | while read -r c; do
+  docker inspect "$c" -f '{{.Name}} {{range $k,$v := .Config.Labels}}{{if eq $k "traefik.http.routers.'"$c"'.rule"}}{{$v}}{{end}}{{end}}'
+done
+docker ps --filter label=traefik.enable=true --format 'table {{.Names}}\t{{.Ports}}'
+```
+
+If a router points at the agent's 8642 or its dashboard, remove that route
+before publishing anything. From outside the VPS is the only test that proves
+it:
+
+```bash
+for p in 8642 4860 32777 3100; do
+  printf '%s ' "$p"
+  curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 "http://191.215.42.242:$p/"
+done
+# expect 000 on every line
+```
+
+### 1. Open 80 and 443, and nothing else
+
+`dataengine-firewall.service` currently enforces "nothing public except SSH".
+Traefik needs 80 (the ACME HTTP-01 challenge, and the redirect) and 443:
+
+```bash
+systemctl cat dataengine-firewall.service        # read it before changing it
+```
+
+Add ACCEPT rules for 80/443 on **both** address families — the name resolves to
+an AAAA record as well as an A record, so an IPv4-only rule leaves the
+certificate challenge failing over IPv6 with no obvious cause. Then:
+
+```bash
+systemctl restart dataengine-firewall.service
+ss -ltnp | awk '/0.0.0.0:|\[::\]:/'              # expect 22, 80, 443 and nothing else
+```
+
+### 2. Fill in the Traefik values
+
+`docker network ls` and `docker inspect` give the real names; the defaults in
+`.env.docker.example` are conventions, not guarantees. A wrong entrypoint
+creates a router that never matches, which looks exactly like the app being
+down.
+
+```bash
+cd /opt/dataengine/apps/web
+docker network ls | grep -i traefik
+docker inspect traefik-traefik-1 -f '{{json .Config.Cmd}}'   # entrypoint + certresolver names
+```
+
+Set in `.env`: `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_HTTP_ENTRYPOINT`,
+`TRAEFIK_CERTRESOLVER`, and `WEB_DOMAIN=srv1927440.hstgr.cloud`.
+
+While you are in that file, confirm `HERMES_ASK_SECRET` is set. The production
+compose file did not carry it until this change, and without it every question
+returns `401 {"error":"Invalid signature"}` while job dispatch keeps working —
+see the note in `.env.docker.example`.
+
+### 3. Point Supabase at the public name
+
+Hosted Supabase, so this is the dashboard, not `config.toml` (which is local
+development only). **Authentication → URL Configuration:**
+
+- Site URL: `https://srv1927440.hstgr.cloud`
+- Redirect URLs: add the same.
+
+Sign-in is email + password and does not follow a redirect link, so this is not
+what makes login work — it is what stops password-reset and email-change links
+pointing at `127.0.0.1:3100`.
+
+### 4. Switch the stack over
+
+```bash
+cd /opt/dataengine && git pull --ff-only
+cd apps/web
+docker compose -p dataengine -f docker-compose.demo.yml down
+docker compose -p dataengine -f docker-compose.yml up -d --build
+```
+
+Take the demo stack down first. Both define a service named `web` under the same
+project name, and leaving the old one up means a container still holding
+`127.0.0.1:3100`.
+
+The certificate is issued on the first request, not at startup, so the first
+load is slow and can fail once. Watch it happen:
+
+```bash
+docker compose -p dataengine logs -f web
+docker logs --tail 50 traefik-traefik-1 | grep -i -E 'acme|certificate|error'
+```
+
+### 5. Prove it from outside
+
+```bash
+curl -sI https://srv1927440.hstgr.cloud/login | head -1          # 200
+curl -sI http://srv1927440.hstgr.cloud/  | grep -i '^location'   # https://
+curl -sv https://srv1927440.hstgr.cloud/ 2>&1 | grep -E 'issuer|subject'
+curl -sI https://srv1927440.hstgr.cloud/login | grep -i strict-transport
+```
+
+Then sign in from a browser that has never seen this host, and run one real job
+end to end. A page that loads proves Traefik; only a completed job proves the
+app still reaches the worker and the gateway across the network change.
+
+### What changed about the risk model
+
+Signup is open, which is a decision, not an oversight — anyone can create an
+account and an org. Tenant isolation is unaffected: a new account sees only its
+own org, RLS plus the server-side checks on every path. What it does mean is
+that model spend and storage are now reachable by strangers. `enqueue_agent_job`
+throttles job creation to 30 per user per 5 minutes and uploads to 20, both in
+the database where they cannot be bypassed by a different caller. **`/api/hermes/ask`
+has no such throttle**, and it fires a gateway call per request — the first thing
+to watch, and the first thing to add a limit to if this stays public.
+
+To go back, run step 4 with the two filenames swapped. Nothing in the database
+or the images changes.
+
+---
+
 ## Deploying a change
 
 The VPS pulls over a read-only deploy key; it cannot push, which is deliberate.
@@ -519,8 +680,13 @@ The VPS pulls over a read-only deploy key; it cannot push, which is deliberate.
 ```bash
 cd /opt/dataengine && git pull --ff-only
 cd services/hermes && docker compose up -d --build      # worker
-cd ../../apps/web && docker compose -p dataengine -f docker-compose.demo.yml up -d --build
+cd ../../apps/web && docker compose -p dataengine -f docker-compose.yml up -d --build
 ```
+
+The web line names `docker-compose.yml` — the published stack. Use
+`-f docker-compose.demo.yml` instead only on a box that is deliberately still
+tunnel-only; running it against a published one takes the dashboard off the
+internet and back onto `127.0.0.1:3100`.
 
 If the web build produces inexplicable 500s, delete `.next` first — a directory
 left by `next dev` and reused by `next build` produces exactly that.
