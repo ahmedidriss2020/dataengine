@@ -114,14 +114,47 @@ export default async function WorkspacePage({ params }: PageProps<'/app/workspac
   let latestVersion: { id: string; version_no: number; row_count: number | null } | null = null;
 
   if (datasetIds.length > 0) {
-    const { data: versions } = await supabase
+    // The newest version *of one dataset*, and the highest-numbered one at that.
+    //
+    // This used to be a single row: every dataset in the workspace, ordered by
+    // created_at, limit 1. Both halves of that were wrong, and together they
+    // handed the Export button the wrong version to write out -- so an
+    // accountant who had categorised a file downloaded the original, with none
+    // of the work in it. The file was correct; the version asked for was not.
+    //
+    // Across datasets, "the most recent version row" is not "the version of the
+    // dataset on screen". Upload a second file after cleaning the first and the
+    // newest row is that upload's raw v0, so the export exported raw data.
+    //
+    // Within one dataset, created_at is the wrong key too. Version numbers are
+    // allocated in the transaction that records them (`record_dataset_version`),
+    // so ordering by a timestamp asks the clock a question the sequence already
+    // answers exactly.
+    //
+    // So: newest activity picks the dataset, and version_no picks the version.
+    // Two queries rather than one page of rows filtered in memory: the second
+    // is served straight off `dataset_versions (dataset_id, version_no desc)`,
+    // and it cannot be wrong for a dataset with more versions than whatever
+    // window a single query happened to fetch.
+    const { data: mostRecent } = await supabase
       .from('dataset_versions')
-      .select('id, version_no, row_count, dataset_id, created_at')
+      .select('dataset_id')
       .in('dataset_id', datasetIds)
       .order('created_at', { ascending: false })
-      .limit(1);
+      .limit(1)
+      .maybeSingle();
 
-    latestVersion = versions?.[0] ?? null;
+    if (mostRecent) {
+      const { data: version } = await supabase
+        .from('dataset_versions')
+        .select('id, version_no, row_count')
+        .eq('dataset_id', mostRecent.dataset_id)
+        .order('version_no', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      latestVersion = version ?? null;
+    }
 
     const { data: openChanges } = await supabase
       .from('proposed_changes')
