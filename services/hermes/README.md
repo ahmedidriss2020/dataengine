@@ -190,7 +190,7 @@ On srv1927440 the agent half resolves to:
 ```
 HERMES_NETWORK=hermes-agent-bwlq_default
 HERMES_WEBHOOK_URL=http://172.16.0.2:8644
-HERMES_WEBHOOK_SIGNING=v2
+HERMES_WEBHOOK_SIGNING=github
 ```
 
 Three things about those three lines.
@@ -211,15 +211,27 @@ this line -- it presents as "the agent could not be reached" on every question.
 survives a recreate.
 
 Create the `ask` route in Hermes and set its HMAC secret *before* deploying:
-`HERMES_WEBHOOK_SECRET` is one half of a pair, and this app cannot define it
-alone. Signing is Generic Webhook V2 -- `X-Webhook-Signature-V2` over a
-timestamped HMAC, with `X-Webhook-Timestamp` beside it. Confirm the canonical
-string the adapter signs against `canonicalV2()` in
+this app cannot define it alone. And read the secret off **each** route rather
+than assuming one gateway-wide value -- Hermes keys the HMAC per route, so a
+single shared secret is right for at most one of them. That is what
+`HERMES_ASK_SECRET` and `HERMES_JOB_SECRET` are for, and skipping them is how
+you get job dispatch that works beside questions that all answer 401.
+
+Signing defaults to `github`: HMAC-SHA256 over the exact raw body as
+`X-Hub-Signature-256`, alongside `X-GitHub-Event`, no timestamp in the digest.
+That is what this installation's `hermes-webhook-integrations` skill documents
+and what the code defaults to. `HERMES_WEBHOOK_SIGNING=v2` switches to the
+Generic Webhook V2 adapter -- `X-Webhook-Signature-V2` over a timestamped HMAC,
+with `X-Webhook-Timestamp` beside it -- for a gateway running that instead.
+
+Change it only on evidence, because the two are indistinguishable from the
+outside: a gateway expecting one rejects the other with a 401 that reads
+exactly like a wrong secret. The evidence is the gateway's own logs, or the
+`/webhooks/ask` probe in `scripts/vps-preflight.sh`. If you are on V2, confirm
+the canonical string the adapter signs against `canonicalV2()` in
 `apps/web/src/app/api/hermes/ask/route.ts`; it is one line and deliberately so,
 because a wrong canonical string produces a well-formed signature that never
-verifies and presents as a bad secret. `HERMES_WEBHOOK_SIGNING=github` falls
-back to the older `X-Hub-Signature-256` receiver if this gateway turns out to
-predate V2.
+verifies and presents, again, as a bad secret.
 
 None of this involves the Python worker in this directory. That queue is a
 separate path -- upload, parse, profile, propose -- that reaches the app only
