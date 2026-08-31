@@ -58,7 +58,9 @@ rule engine if the model is unreachable, so the agent host being down delays not
 nothing — it only makes the explanations plainer.
 
 See [`services/hermes/README.md`](./services/hermes/README.md) for what it does and how to run it
-24/7 on a VPS.
+24/7 on a VPS, and [`docs/GOING-PUBLIC.md`](./docs/GOING-PUBLIC.md) for taking the web app off the
+SSH tunnel and onto a public hostname beside it — with the agent staying private, which is the
+whole point of the indirection above.
 
 ## Where the tenant boundary is, and is not
 

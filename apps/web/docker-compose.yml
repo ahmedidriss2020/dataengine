@@ -49,6 +49,31 @@ services:
       # not the transport.
       HERMES_WEBHOOK_URL: ${HERMES_WEBHOOK_URL:?set in .env}
       HERMES_WEBHOOK_SECRET: ${HERMES_WEBHOOK_SECRET:?set in .env}
+
+      # Per-route secrets. Hermes keys the HMAC to the *route*, not to the
+      # gateway, so one shared secret can only ever be right for one of them:
+      # it was right for dataengine-job, which meant jobs dispatched and every
+      # question came back 401. Unset, both fall back to HERMES_WEBHOOK_SECRET,
+      # so a gateway with a single global secret is unaffected.
+      #
+      # These were carried in the demo file first. Passing them here too is
+      # what keeps the move off the SSH tunnel from re-introducing that 401 --
+      # a variable the app reads and compose does not forward is not a default,
+      # it is an outage with a plausible explanation.
+      HERMES_ASK_SECRET: ${HERMES_ASK_SECRET:-}
+      HERMES_JOB_SECRET: ${HERMES_JOB_SECRET:-}
+
+      # Selects /p/<profile>/webhooks/<route>. Empty means the unprefixed path,
+      # which is what the routes are bound to today. Only set this once the
+      # route's own JSON names the same profile -- the adapter fails closed with
+      # a 404 when the two disagree.
+      HERMES_GATEWAY_PROFILE: ${HERMES_GATEWAY_PROFILE:-}
+
+      # The customer-facing half of the Kanban bridge. Unset, /api/agent/jobs
+      # answers 404 for `kanban_report` and every other kind is untouched. The
+      # agent host has its own switch; both are required, on purpose.
+      KANBAN_BRIDGE_ENABLED: ${KANBAN_BRIDGE_ENABLED:-}
+
       HERMES_WEBHOOK_SIGNING: ${HERMES_WEBHOOK_SIGNING:-github}
       HERMES_JOB_ROUTE: ${HERMES_JOB_ROUTE:-dataengine-job}
       HERMES_WORKER_ID: ${HERMES_WORKER_ID:-hermes-agent}
@@ -77,6 +102,40 @@ services:
       - "traefik.http.routers.dataengine.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.dataengine.tls=true"
       - "traefik.http.routers.dataengine.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}"
+      - "traefik.http.routers.dataengine.middlewares=dataengine-security@docker"
+
+      # A second router, on the plain-http entrypoint, whose only job is to send
+      # the browser to the first one.
+      #
+      # Without it the app is reachable at https://<domain> and nowhere else --
+      # and nobody types the scheme. A request to http://<domain> matches no
+      # router at all, so Traefik answers its own 404 and the app looks down to
+      # the only person whose opinion of it matters. The certificate challenge
+      # also arrives on this entrypoint; Traefik answers ACME before any router
+      # is consulted, so the redirect does not interfere with issuance.
+      - "traefik.http.routers.dataengine-http.rule=Host(`${WEB_DOMAIN}`)"
+      - "traefik.http.routers.dataengine-http.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-web}"
+      - "traefik.http.routers.dataengine-http.middlewares=dataengine-https-redirect@docker"
+      - "traefik.http.middlewares.dataengine-https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.dataengine-https-redirect.redirectscheme.permanent=true"
+
+      # Headers the app cannot set for itself once it is behind a proxy that
+      # terminates TLS.
+      #
+      # HSTS is the one with consequences: it tells the browser never to speak
+      # plain http to this hostname again, and it cannot be taken back before it
+      # expires. That is the point -- it closes the window where a redirect can
+      # be stripped -- but it means a first deploy that turns out to need http
+      # for something has to wait the header out. Set WEB_HSTS_SECONDS=0 while
+      # testing and raise it once the domain is settled.
+      #
+      # No `preload` and no includeSubdomains: preload is a submission to a
+      # browser-vendor list that is materially harder to leave than to join, and
+      # subdomains of this host are not ours to make promises about.
+      - "traefik.http.middlewares.dataengine-security.headers.stsSeconds=${WEB_HSTS_SECONDS:-31536000}"
+      - "traefik.http.middlewares.dataengine-security.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.dataengine-security.headers.frameDeny=true"
+      - "traefik.http.middlewares.dataengine-security.headers.referrerPolicy=strict-origin-when-cross-origin"
       # The port Traefik connects to inside the container. Required whenever a
       # container exposes more than one port, and harmless when it does not --
       # without it Traefik guesses, and guesses wrong the day a port is added.

@@ -10,6 +10,10 @@ disabled. If you cannot get in, that is the first thing to check, not the last.
 ssh -i ~/.ssh/srv1927440 root@191.215.42.242
 ```
 
+For the deploy itself rather than an incident — putting the app on a public
+hostname, and what changes about this box when you do — see
+[GOING-PUBLIC.md](./GOING-PUBLIC.md).
+
 ---
 
 ## "The explanations look worse than they used to"
